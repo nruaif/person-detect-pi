@@ -52,12 +52,12 @@ DetStatus det_yolo26_decode(const float *data, uint32_t points,
             while ((p < points) && keep_going)
             {
                 uint64_t base = (uint64_t)p * (uint64_t)point_stride;
-                float cx = data[(size_t)base];
-                float cy = data[(size_t)(base + (uint64_t)feat_stride)];
-                float w = data[(size_t)(base +
-                             (uint64_t)(2U * feat_stride))];
-                float h = data[(size_t)(base +
-                             (uint64_t)(3U * feat_stride))];
+                const size_t base_z = (size_t)base;
+                const size_t feat_z = (size_t)feat_stride;
+                float cx = data[base_z];
+                float cy = data[base_z + feat_z];
+                float w = data[base_z + (feat_z * 2U)];
+                float h = data[base_z + (feat_z * 3U)];
 
                 float best_raw = 0.0f;
                 int32_t best_label = 0;

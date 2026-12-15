@@ -99,13 +99,13 @@ static void config_defaults(AppConfig *cfg)
     const char *p = "nanodet.param";
     const char *b = "nanodet.bin";
     uint32_t k = 0U;
-    while ((p[k] != '\0') && (k < (APP_PATH_MAX - 1U)))
+    while ((k < (APP_PATH_MAX - 1U)) && (p[k] != '\0'))
     {
         cfg->param_path[k] = p[k];
         k++;
     }
     k = 0U;
-    while ((b[k] != '\0') && (k < (APP_PATH_MAX - 1U)))
+    while ((k < (APP_PATH_MAX - 1U)) && (b[k] != '\0'))
     {
         cfg->bin_path[k] = b[k];
         k++;
@@ -213,27 +213,27 @@ static bool parse_float(const char *text, float *value)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s [options]\n", prog);
-    fprintf(stderr, "  --param FILE --bin FILE   ncnn model (default nanodet.param/.bin)\n");
-    fprintf(stderr, "  --input-size N            320 (default) or 416\n");
-    fprintf(stderr, "  --threads N               ncnn threads 1..4 (default 4)\n");
-    fprintf(stderr, "  --score F                 person threshold (default 0.45)\n");
-    fprintf(stderr, "  --nms F                   NMS IoU (default 0.5)\n");
-    fprintf(stderr, "  --all-classes             report all COCO classes (debug)\n");
-    fprintf(stderr, "  --min-height-frac F       min box height / frame height (0.06)\n");
-    fprintf(stderr, "  --image in.ppm            single PPM image mode\n");
-    fprintf(stderr, "  --out out.ppm             annotated output for --image mode\n");
-    fprintf(stderr, "  --width N --height N      stdin raw frame size (640x480)\n");
-    fprintf(stderr, "  --format rgb24|yuv420     stdin raw format (default rgb24)\n");
-    fprintf(stderr, "  --no-motion-gate          run detector on every frame\n");
-    fprintf(stderr, "  --motion-diff N           luma delta for motion (25)\n");
-    fprintf(stderr, "  --motion-ratio F          changed-pixel fraction (0.02)\n");
-    fprintf(stderr, "  --heartbeat-frames N      forced detect interval, idle (30)\n");
-    fprintf(stderr, "  --detect-every-tracked N  detect interval while tracked (2)\n");
-    fprintf(stderr, "  --zone x1 y1 x2 y2        normalised intrusion rectangle\n");
-    fprintf(stderr, "  --snap-dir DIR            write PPM snapshot on alert events\n");
-    fprintf(stderr, "  --max-frames N            stop after N frames (0 = EOF)\n");
-    fprintf(stderr, "  --help\n");
+    (void)fprintf(stderr, "Usage: %s [options]\n", prog);
+    (void)fprintf(stderr, "  --param FILE --bin FILE   ncnn model (default nanodet.param/.bin)\n");
+    (void)fprintf(stderr, "  --input-size N            320 (default) or 416\n");
+    (void)fprintf(stderr, "  --threads N               ncnn threads 1..4 (default 4)\n");
+    (void)fprintf(stderr, "  --score F                 person threshold (default 0.45)\n");
+    (void)fprintf(stderr, "  --nms F                   NMS IoU (default 0.5)\n");
+    (void)fprintf(stderr, "  --all-classes             report all COCO classes (debug)\n");
+    (void)fprintf(stderr, "  --min-height-frac F       min box height / frame height (0.06)\n");
+    (void)fprintf(stderr, "  --image in.ppm            single PPM image mode\n");
+    (void)fprintf(stderr, "  --out out.ppm             annotated output for --image mode\n");
+    (void)fprintf(stderr, "  --width N --height N      stdin raw frame size (640x480)\n");
+    (void)fprintf(stderr, "  --format rgb24|yuv420     stdin raw format (default rgb24)\n");
+    (void)fprintf(stderr, "  --no-motion-gate          run detector on every frame\n");
+    (void)fprintf(stderr, "  --motion-diff N           luma delta for motion (25)\n");
+    (void)fprintf(stderr, "  --motion-ratio F          changed-pixel fraction (0.02)\n");
+    (void)fprintf(stderr, "  --heartbeat-frames N      forced detect interval, idle (30)\n");
+    (void)fprintf(stderr, "  --detect-every-tracked N  detect interval while tracked (2)\n");
+    (void)fprintf(stderr, "  --zone x1 y1 x2 y2        normalised intrusion rectangle\n");
+    (void)fprintf(stderr, "  --snap-dir DIR            write PPM snapshot on alert events\n");
+    (void)fprintf(stderr, "  --max-frames N            stop after N frames (0 = EOF)\n");
+    (void)fprintf(stderr, "  --help\n");
 }
 
 /* Parse argv. Returns 0 ok, 1 help shown, -1 error. */
@@ -507,6 +507,10 @@ static const char *event_type_name(TrackEventType type)
     else if (type == TRACK_EVT_ZONE_EXIT)
     {
         name = "zone_exit";
+    }
+    else
+    {
+        /* unknown type: keep "unknown" */
     }
     return name;
 }
@@ -847,6 +851,10 @@ static int32_t run_stream_mode(const AppConfig *cfg)
                     else if (is_motion)
                     {
                         run_detect = true;
+                    }
+                    else
+                    {
+                        /* idle frame: motion gate says nothing changed */
                     }
 
                     uint32_t det_count = 0U;

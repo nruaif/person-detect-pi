@@ -407,6 +407,10 @@ static void classify_blob(const DetConfig *cfg, BlobDesc *d, ncnn_mat_t mat)
                 d->point_stride = 1U;
                 d->feat_stride = w;
             }
+            else
+            {
+                /* unmatched 2-D shape: kind stays BLOB_NONE */
+            }
         }
         else if (dims == 3)
         {
@@ -430,6 +434,10 @@ static void classify_blob(const DetConfig *cfg, BlobDesc *d, ncnn_mat_t mat)
                 d->point_stride = 1U;
                 d->feat_stride = w * h;
             }
+            else
+            {
+                /* unmatched 3-D shape: kind stays BLOB_NONE */
+            }
         }
         else if ((dims == 1) && (c == 1U) &&
                  (w == (features * total_points)))
@@ -437,6 +445,10 @@ static void classify_blob(const DetConfig *cfg, BlobDesc *d, ncnn_mat_t mat)
             d->kind = BLOB_COMBINED_FLAT;
             d->point_stride = features;
             d->feat_stride = 1U;
+        }
+        else
+        {
+            /* unmatched blob shape: kind stays BLOB_NONE */
         }
     }
 }
@@ -700,6 +712,10 @@ DetStatus nanodet_net_detect(NanodetNet *self, const Image *rgb,
                                 d->data, d->w, d->h, cfg, (uint32_t)d->scale,
                                 &self->candidates[total],
                                 DET_MAX_CANDIDATES - total, &produced);
+                        }
+                        else
+                        {
+                            /* split cls/dis blobs: fallback below */
                         }
                         if (ds == DET_OK)
                         {

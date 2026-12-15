@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    name: Build core + unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # detcore + tests need no ncnn; the app targets are built
+      # separately on the Pi/Windows (see README).
+      - name: Configure
+        run: cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release -DDETECT_BUILD_APP=OFF
+      - name: Build
+        run: cmake --build build-ci -j
+      - name: Unit tests
+        run: ctest --test-dir build-ci --output-on-failure
+
+  misra:
+    name: MISRA C check (detcore must stay at zero)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cppcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
+      # scripts/misra_check.sh configures build-ci with a compile
+      # database if needed. Without ncnn on the runner the app targets
+      # are excluded, so this gate covers detcore (which must stay at
+      # zero findings) plus tests; app/boundary findings are reported
+      # in the summary artifact for review. Rule 8.7 findings on
+      # detcore are exempted here: those functions are called from the
+      # app translation units, which are not part of this build
+      # configuration (the full cross-build reports detcore at zero
+      # including 8.7).
+      - name: Run MISRA check
+        run: |
+          bash scripts/misra_check.sh build-ci
+          python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          errs = ET.parse("test-out/misra/report.xml").getroot().findall(".//error")
+          det = {"image.c", "motion.c", "tracker.c",
+                 "nanodet_decode.c", "yolo26_decode.c"}
+          bad = []
+          for e in errs:
+              if not (e.get("id") or "").startswith("misra-c2012"):
+                  continue
+              if e.get("id") == "misra-c2012-8.7":
+                  continue
+              loc = e.find("location")
+              if loc is not None and loc.get("file").split("/")[-1] in det:
+                  bad.append((e.get("id"), loc.get("file"), loc.get("line")))
+          print("detcore findings (excl. 8.7):", bad)
+          sys.exit(1 if bad else 0)
+          PY
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: misra-report
+          path: test-out/misra/

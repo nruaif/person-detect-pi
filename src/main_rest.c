@@ -27,7 +27,7 @@
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr,
+    (void)fprintf(stderr,
             "usage: %s [options]\n"
             "  --param PATH        ncnn model .param\n"
             "  --bin PATH          ncnn model .bin\n"
@@ -81,7 +81,6 @@ int main(int argc, char **argv)
 {
     RestConfig cfg;
     int i;
-    bool done = false;
     bool bad = false;
 
     memset(&cfg, 0, sizeof(cfg));
@@ -98,38 +97,39 @@ int main(int argc, char **argv)
     cfg.cam_device = NULL; /* placeholder */
     cfg.stream_fps = 5U;
 
-    for (i = 1; (i < argc) && !done; i++)
+    i = 1;
+    while (i < argc)
     {
         const char *a = argv[i];
         if (strcmp(a, "--param") == 0 && (i + 1 < argc))
         {
             cfg.param_path = argv[i + 1];
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--bin") == 0 && (i + 1 < argc))
         {
             cfg.bin_path = argv[i + 1];
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--bind") == 0 && (i + 1 < argc))
         {
             cfg.bind_addr = argv[i + 1];
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--snap-dir") == 0 && (i + 1 < argc))
         {
             cfg.snap_dir = argv[i + 1];
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--cam-device") == 0 && (i + 1 < argc))
         {
             cfg.cam_device = argv[i + 1];
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--input-size") == 0 && (i + 1 < argc))
         {
             bad = bad || !parse_u32(argv[i + 1], &cfg.input_size);
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--port") == 0 && (i + 1 < argc))
         {
@@ -137,35 +137,36 @@ int main(int argc, char **argv)
             bad = bad || !parse_u32(argv[i + 1], &p) || (p == 0U) ||
                   (p > 65535U);
             cfg.port = (uint16_t)p;
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--threads") == 0 && (i + 1 < argc))
         {
             uint32_t t = 0U;
             bad = bad || !parse_u32(argv[i + 1], &t) || (t == 0U) || (t > 8U);
             cfg.num_threads = t;
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--stream-fps") == 0 && (i + 1 < argc))
         {
             uint32_t f = 0U;
             bad = bad || !parse_u32(argv[i + 1], &f) || (f == 0U) || (f > 30U);
             cfg.stream_fps = f;
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--score") == 0 && (i + 1 < argc))
         {
             bad = bad || !parse_f32(argv[i + 1], &cfg.score_threshold);
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--min-height") == 0 && (i + 1 < argc))
         {
             bad = bad || !parse_f32(argv[i + 1], &cfg.min_height_frac);
-            i++;
+            i += 2;
         }
         else if (strcmp(a, "--auto-capture") == 0)
         {
             cfg.auto_capture = true;
+            i += 1;
         }
         else if ((strcmp(a, "-h") == 0) || (strcmp(a, "--help") == 0))
         {
@@ -174,8 +175,9 @@ int main(int argc, char **argv)
         }
         else
         {
-            fprintf(stderr, "unknown or incomplete option: %s\n", a);
+            (void)fprintf(stderr, "unknown or incomplete option: %s\n", a);
             bad = true;
+            i += 1;
         }
     }
 
@@ -183,7 +185,7 @@ int main(int argc, char **argv)
         (cfg.num_threads == 0U) || (cfg.num_threads > 8U) ||
         (cfg.port == 0U))
     {
-        fprintf(stderr, "invalid configuration values\n");
+        (void)fprintf(stderr, "invalid configuration values\n");
         print_usage(argv[0]);
         return 2;
     }

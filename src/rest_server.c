@@ -38,6 +38,7 @@
 #include "cam.h"
 #include "det_limits.h"
 #include "image.h"
+#include "motion.h"
 #include "nanodet_ncnn.h"
 #include "ppm_io.h"
 #include "web_ui.h"
@@ -95,6 +96,7 @@ static uint32_t g_snap_count = 0U;
 static uint32_t g_id_counter = 0U;
 static Sub *g_subs = NULL;
 static uint64_t g_last_auto_ms = 0U;
+static uint64_t g_start_ms = 0U;
 
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
@@ -171,6 +173,10 @@ static void send_status(int fd, int code, const char *ctype,
     else if (code == 413)
     {
         reason = "413 Payload Too Large";
+    }
+    else
+    {
+        /* unknown code: keep the 500 default */
     }
     n = snprintf(hdr, sizeof(hdr),
                  "HTTP/1.1 %s\r\nContent-Type: %s\r\n"
@@ -299,13 +305,24 @@ static Settings settings_get(void)
     return cur;
 }
 
+/* Emit a float as a fixed 3-decimal JSON number without printf %f
+ * (MISRA C:2012 rule 21.6 forbids floating conversions in printf). */
+static void sb_put_fixed3(Str *s, float v)
+{
+    uint32_t pm = clamp_u32(v * 1000.0f);
+    sb_putf(s, "%u.%03u", (unsigned int)(pm / 1000U),
+            (unsigned int)(pm % 1000U));
+}
+
 static void settings_to_json(Str *s, const Settings *st)
 {
+    sb_putf(s, "{\"score_threshold\":");
+    sb_put_fixed3(s, st->score);
+    sb_putf(s, ",\"min_height_frac\":");
+    sb_put_fixed3(s, st->min_height);
     sb_putf(s,
-            "{\"score_threshold\":%.3f,\"min_height_frac\":%.3f,"
-            "\"auto_capture\":%s,\"camera\":\"%s\",\"input_size\":%u,"
+            ",\"auto_capture\":%s,\"camera\":\"%s\",\"input_size\":%u,"
             "\"model_family\":\"%s\"}",
-            (double)st->score, (double)st->min_height,
             st->auto_capture ? "true" : "false",
             cam_kind(g_cam), (unsigned int)g_cfg.input_size,
             nanodet_net_model_name(&g_net));
@@ -331,11 +348,18 @@ static void make_photo_id(char *out, size_t out_cap)
 
 static void register_snapshot(const char *id)
 {
+    char dropped[64];
+    bool have_dropped = false;
+
+    dropped[0] = '\0';
     (void)pthread_mutex_lock(&g_ev_lock);
     if (g_snap_count >= REST_MAX_SNAPSHOTS)
     {
-        /* drop oldest */
+        /* drop oldest (and unlink its file below, so snap_dir cannot
+         * grow without bound on the SD card) */
         uint32_t i;
+        (void)snprintf(dropped, sizeof(dropped), "%s", g_snap_ids[0]);
+        have_dropped = true;
         for (i = 1U; i < g_snap_count; i++)
         {
             memcpy(g_snap_ids[i - 1U], g_snap_ids[i], sizeof(g_snap_ids[0]));
@@ -345,6 +369,17 @@ static void register_snapshot(const char *id)
     (void)snprintf(g_snap_ids[g_snap_count], sizeof(g_snap_ids[0]), "%s", id);
     g_snap_count++;
     (void)pthread_mutex_unlock(&g_ev_lock);
+
+    if (have_dropped)
+    {
+        char path[512];
+        int n = snprintf(path, sizeof(path), "%s/%s.ppm",
+                         g_cfg.snap_dir, dropped);
+        if ((n > 0) && ((size_t)n < sizeof(path)))
+        {
+            (void)unlink(path);
+        }
+    }
 }
 
 /* Save img as <snap_dir>/<id>.ppm and remember the id. Returns false on
@@ -532,6 +567,10 @@ static bool body_find_bool(const char *body, const char *key, bool *out)
                 *out = false;
                 found = true;
             }
+            else
+            {
+                /* neither true nor false: leave *out unchanged */
+            }
         }
     }
     return found;
@@ -606,11 +645,16 @@ static void handle_health(int fd)
     sb_putf(&s,
             "{\"ok\":true,\"camera\":\"%s\",\"model_family\":\"%s\","
             "\"input_size\":%u,\"auto_capture\":%s,\"snapshots\":%u,"
-            "\"score_threshold\":%.3f,\"min_height_frac\":%.3f}",
+            "\"uptime_s\":%llu,\"score_threshold\":",
             cam_kind(g_cam), nanodet_net_model_name(&g_net),
             (unsigned int)g_cfg.input_size,
             st.auto_capture ? "true" : "false",
-            (unsigned int)snaps, (double)st.score, (double)st.min_height);
+            (unsigned int)snaps,
+            (unsigned long long)((now_ms() - g_start_ms) / 1000ULL));
+    sb_put_fixed3(&s, st.score);
+    sb_put(&s, ",\"min_height_frac\":");
+    sb_put_fixed3(&s, st.min_height);
+    sb_put(&s, "}");
     send_json(fd, 200, (s.buf != NULL) ? s.buf : "{}");
     sb_free(&s);
 }
@@ -623,6 +667,75 @@ static void handle_settings_get(int fd)
     settings_to_json(&s, &st);
     send_json(fd, 200, (s.buf != NULL) ? s.buf : "{}");
     sb_free(&s);
+}
+
+/* Settings persistence: score/min_height/auto_capture are saved to
+ * ./person_rest-settings.json (CWD) on every POST /api/settings and
+ * reloaded at startup, overriding CLI defaults for those three fields.
+ * Best-effort: a missing/unreadable file just means "use defaults". */
+#define REST_SETTINGS_FILE "person_rest-settings.json"
+
+static void settings_save_file(const Settings *st)
+{
+    FILE *f = fopen(REST_SETTINGS_FILE, "w");
+    if (f != NULL)
+    {
+        Str s;
+        memset(&s, 0, sizeof(s));
+        sb_putf(&s, "{\"score\":");
+        sb_put_fixed3(&s, st->score);
+        sb_put(&s, ",\"min_height_frac\":");
+        sb_put_fixed3(&s, st->min_height);
+        sb_putf(&s, ",\"auto_capture\":%s}\n",
+                st->auto_capture ? "true" : "false");
+        if (s.buf != NULL)
+        {
+            (void)fputs(s.buf, f);
+        }
+        sb_free(&s);
+        (void)fclose(f);
+    }
+}
+
+static void settings_load_file(Settings *st)
+{
+    FILE *f = fopen(REST_SETTINGS_FILE, "r");
+    if (f != NULL)
+    {
+        char buf[REST_MAX_BODY + 1U];
+        size_t n = fread(buf, 1U, REST_MAX_BODY, f);
+        bool b;
+        float v;
+
+        buf[n] = '\0';
+        (void)fclose(f);
+        if (body_find_bool(buf, "auto_capture", &b))
+        {
+            st->auto_capture = b;
+        }
+        else
+        {
+            /* keep startup default */
+        }
+        if (body_find_float(buf, "score", &v) ||
+            body_find_float(buf, "score_threshold", &v))
+        {
+            st->score = v;
+        }
+        else
+        {
+            /* keep startup default */
+        }
+        if (body_find_float(buf, "min_height_frac", &v) ||
+            body_find_float(buf, "min_height", &v))
+        {
+            st->min_height = v;
+        }
+        else
+        {
+            /* keep startup default */
+        }
+    }
 }
 
 static void handle_settings_post(int fd, const char *body)
@@ -647,6 +760,10 @@ static void handle_settings_post(int fd, const char *body)
     }
     (void)pthread_mutex_unlock(&g_settings_lock);
 
+    {
+        Settings saved = settings_get();
+        settings_save_file(&saved);
+    }
     handle_settings_get(fd);
 }
 
@@ -913,6 +1030,10 @@ static void handle_events(int fd)
                     done = true;
                 }
             }
+            else
+            {
+                /* readable with no events set: loop and re-poll */
+            }
 
             (void)pthread_mutex_lock(&g_sub_lock);
             if (sub->dead)
@@ -947,15 +1068,38 @@ static void handle_events(int fd)
 static void *auto_worker(void *arg)
 {
     uint8_t *buf = NULL;
+    uint8_t *gray = NULL;
+    DetBox *boxes = NULL;
+    MotionGate *gate = NULL;
     Image img;
     bool have_img = false;
+    bool was_enabled = false;
+    uint64_t last_classify_ms = 0U;
     (void)arg;
 
     buf = (uint8_t *)malloc(IMAGE_MAX_RGB_BYTES);
-    if (buf != NULL)
+    gray = (uint8_t *)malloc(MOTION_MAX_PIXELS);
+    boxes = (DetBox *)malloc(sizeof(DetBox) * DET_MAX_DETECTIONS);
+    gate = (MotionGate *)malloc(sizeof(MotionGate));
+    if ((buf != NULL) && (gray != NULL) && (boxes != NULL) && (gate != NULL))
     {
+        uint32_t gw = 80U;
+        uint32_t gh = (80U * cam_height(g_cam)) / cam_width(g_cam);
+        if (gh < 12U)
+        {
+            gh = 12U;
+        }
+        else if (gh > MOTION_MAX_HEIGHT)
+        {
+            gh = MOTION_MAX_HEIGHT;
+        }
+        else
+        {
+            /* within range: keep computed height */
+        }
         have_img = (image_init(&img, buf, IMAGE_MAX_RGB_BYTES,
-                               cam_width(g_cam), cam_height(g_cam)) == DET_OK);
+                               cam_width(g_cam), cam_height(g_cam)) == DET_OK) &&
+                   (motion_gate_init(gate, gw, gh, 25U, 0.02f) == DET_OK);
     }
 
     for (;;)
@@ -963,35 +1107,74 @@ static void *auto_worker(void *arg)
         Settings st = settings_get();
         if (have_img && st.auto_capture)
         {
-            DetBox *boxes = (DetBox *)malloc(sizeof(DetBox) *
-                                             DET_MAX_DETECTIONS);
-            if (((now_ms() - g_last_auto_ms) >= REST_AUTO_COOLDOWN_MS) &&
-                (cam_get_frame(g_cam, &img) == DET_OK) && (boxes != NULL))
+            if (!was_enabled)
             {
-                uint32_t count = 0U;
-                DetStatus ds = classify(&img, st.score, st.min_height,
-                                        boxes, DET_MAX_DETECTIONS,
-                                        &count, NULL);
-                if ((ds == DET_OK) && (count > 0U))
+                /* fresh reference: first sample reports motion */
+                motion_gate_reset(gate);
+                last_classify_ms = 0U;
+                was_enabled = true;
+            }
+            if (cam_get_frame(g_cam, &img) == DET_OK)
+            {
+                bool is_motion = false;
+                bool force = ((now_ms() - last_classify_ms) >= 5000U);
+
+                if (image_to_gray_small_rgb(&img, gray, MOTION_MAX_PIXELS,
+                                            gate->width,
+                                            gate->height) == DET_OK)
                 {
-                    char photo_id[64];
-                    if (save_snapshot(&img, photo_id, sizeof(photo_id)))
+                    (void)motion_gate_update(gate, gray,
+                                             gate->width * gate->height,
+                                             &is_motion);
+                }
+                /* Classify on motion; a 5 s heartbeat still classifies
+                 * a motionless scene (person already standing there,
+                 * slow ingress below the motion threshold). Idle scenes
+                 * otherwise cost only the thumbnail diff, not inference. */
+                if (is_motion || force)
+                {
+                    uint32_t count = 0U;
+                    DetStatus ds;
+
+                    last_classify_ms = now_ms();
+                    ds = classify(&img, st.score, st.min_height, boxes,
+                                  DET_MAX_DETECTIONS, &count, NULL);
+                    if ((ds == DET_OK) && (count > 0U) &&
+                        ((now_ms() - g_last_auto_ms) >=
+                         REST_AUTO_COOLDOWN_MS))
                     {
-                        g_last_auto_ms = now_ms();
-                        record_event("auto_capture", photo_id, boxes,
-                                     count, true);
+                        char photo_id[64];
+                        if (save_snapshot(&img, photo_id,
+                                          sizeof(photo_id)))
+                        {
+                            g_last_auto_ms = now_ms();
+                            record_event("auto_capture", photo_id, boxes,
+                                         count, true);
+                        }
+                    }
+                    else
+                    {
+                        /* no person, or cooldown: nothing to save */
                     }
                 }
+                else
+                {
+                    /* no motion and heartbeat not due: skip inference */
+                }
             }
-            free(boxes);
-            sleep_ms(300U);
+            else
+            {
+                /* capture failed this tick: retry next tick */
+            }
+            sleep_ms(200U);
         }
         else
         {
+            was_enabled = false;
             sleep_ms(200U);
         }
     }
-    return NULL; /* unreachable; worker owns its buffer for process life */
+    return NULL; /* unreachable; worker owns its buffers for process life */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1238,6 +1421,10 @@ static void *client_thread(void *arg)
         {
             send_error(fd, 400, "bad request");
         }
+        else
+        {
+            /* peer connected and closed without sending: just close */
+        }
     }
 
     (void)shutdown(fd, SHUT_RDWR);
@@ -1258,6 +1445,7 @@ int rest_server_run(const RestConfig *cfg)
     struct sockaddr_in addr;
     bool ok = false;
 
+    g_start_ms = now_ms();
     if (cfg != NULL)
     {
         g_cfg = *cfg;
@@ -1294,6 +1482,8 @@ int rest_server_run(const RestConfig *cfg)
         g_settings.score = g_cfg.score_threshold;
         g_settings.min_height = g_cfg.min_height_frac;
         g_settings.auto_capture = g_cfg.auto_capture;
+        /* persisted settings (if any) override CLI defaults */
+        settings_load_file(&g_settings);
         ok = (nanodet_net_load(&g_net, g_cfg.param_path, g_cfg.bin_path,
                                g_cfg.num_threads, &dc, 0.5f,
                                g_cfg.min_height_frac) == DET_OK);

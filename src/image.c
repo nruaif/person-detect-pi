@@ -27,7 +27,7 @@ static bool image_view_ok(const Image *img)
     return ok;
 }
 
-static uint32_t clamp_u32(uint32_t value, uint32_t lo, uint32_t hi)
+static uint32_t img_clamp_u32(uint32_t value, uint32_t lo, uint32_t hi)
 {
     uint32_t result = value;
     if (result < lo)
@@ -286,8 +286,9 @@ DetStatus image_letterbox_rgb(const Image *src, Image *dst,
                         &src->data[(size_t)y0 * src->stride_bytes];
                     const uint8_t *r1 =
                         &src->data[(size_t)y1 * src->stride_bytes];
-                    uint8_t *drow = &dst->data[
-                        (size_t)(py + dy) * dst->stride_bytes];
+                    const size_t drow_off =
+                        (((size_t)py + (size_t)dy) * dst->stride_bytes);
+                    uint8_t *drow = &dst->data[drow_off];
                     uint32_t c = 0U;
                     while (c < 3U)
                     {
@@ -348,7 +349,7 @@ DetStatus image_to_gray_small_rgb(const Image *src, uint8_t *gray,
                      (uint64_t)src->height);
                 uint64_t sy_den = (uint64_t)2U * (uint64_t)gray_h;
                 uint32_t sy = (uint32_t)(sy_num / sy_den);
-                sy = clamp_u32(sy, 0U, src->height - 1U);
+                sy = img_clamp_u32(sy, 0U, src->height - 1U);
                 const uint8_t *row = &src->data[(size_t)sy * src->stride_bytes];
                 uint32_t gx = 0U;
                 while (gx < gray_w)
@@ -358,7 +359,7 @@ DetStatus image_to_gray_small_rgb(const Image *src, uint8_t *gray,
                          (uint64_t)src->width);
                     uint64_t sx_den = (uint64_t)2U * (uint64_t)gray_w;
                     uint32_t sx = (uint32_t)(sx_num / sx_den);
-                    sx = clamp_u32(sx, 0U, src->width - 1U);
+                    sx = img_clamp_u32(sx, 0U, src->width - 1U);
                     uint32_t base = sx * 3U;
                     uint32_t r = (uint32_t)row[base];
                     uint32_t g = (uint32_t)row[base + 1U];
@@ -402,7 +403,7 @@ DetStatus image_to_gray_small_plane(const uint8_t *plane, uint32_t stride_bytes,
                      (uint64_t)height);
                 uint64_t sy_den = (uint64_t)2U * (uint64_t)gray_h;
                 uint32_t sy = (uint32_t)(sy_num / sy_den);
-                sy = clamp_u32(sy, 0U, height - 1U);
+                sy = img_clamp_u32(sy, 0U, height - 1U);
                 const uint8_t *row = &plane[(size_t)sy * stride_bytes];
                 uint32_t gx = 0U;
                 while (gx < gray_w)
@@ -412,7 +413,7 @@ DetStatus image_to_gray_small_plane(const uint8_t *plane, uint32_t stride_bytes,
                          (uint64_t)width);
                     uint64_t sx_den = (uint64_t)2U * (uint64_t)gray_w;
                     uint32_t sx = (uint32_t)(sx_num / sx_den);
-                    sx = clamp_u32(sx, 0U, width - 1U);
+                    sx = img_clamp_u32(sx, 0U, width - 1U);
                     gray[(gy * gray_w) + gx] = row[sx];
                     gx++;
                 }

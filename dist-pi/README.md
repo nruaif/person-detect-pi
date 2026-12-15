@@ -193,11 +193,23 @@ one-liner — see `src/main_rest.c`). Images travel as PPM because no JPEG
 encoder is linked; the web page parses P6 rasters straight to canvas.
 
 **Auto-capture is OFF by default.** With `--auto-capture` (or the page
-toggle / `POST /api/settings`), a worker classifies a frame every ~0.3 s
-and, on a person detection, saves a timestamped snapshot to
-`./snapshots/`, records an event and pushes it to `/api/events` (5 s
-cooldown between auto snapshots). Build the app from `android/` — see
-`android/README.md` for the manifest entries and Pi address setup.
+toggle / `POST /api/settings`), a worker grabs a frame every ~0.2 s but
+only runs inference when the motion gate sees movement (plus a 5 s
+heartbeat classify, so a motionless scene still gets checked) — an idle
+camera costs almost no CPU. On a person detection it saves a timestamped
+snapshot to `./snapshots/`, records an event and pushes it to
+`/api/events` (5 s cooldown between auto snapshots; the snapshot
+directory is capped at 512 files, oldest unlinked, so the SD card cannot
+fill). Settings (`score`, `min_height_frac`, `auto_capture`) persist to
+`./person_rest-settings.json` across restarts. Build the app from
+`android/` — see `android/README.md` for the manifest entries and Pi
+address setup.
+
+The `detcore` library is MISRA C:2012 clean under cppcheck's checker
+(`scripts/misra_check.sh`, gated in CI); the host-boundary app code
+carries only documented deviations (e.g. bounded `malloc` in the
+server/camera layer). See `THIRD_PARTY.md` for licenses (MIT code;
+YOLO26n weights remain AGPL-3.0).
 
 > **License:** Ultralytics YOLO26 weights, training code and exporter are
 > **AGPL-3.0**. Fine for a personal/hobby deployment; a real problem if

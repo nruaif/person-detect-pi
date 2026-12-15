@@ -21,11 +21,15 @@
  *                            "min_height_frac":0.06} (any subset)
  *
  * Auto-capture (OFF by default): when enabled, a worker thread grabs a
- * frame every ~0.3 s, classifies it, and on a person detection saves a
+ * frame every ~0.2 s but only runs inference when the motion gate sees
+ * movement (plus a 5 s heartbeat classify for motionless scenes), so an
+ * idle camera costs almost no CPU. On a person detection it saves a
  * timestamped snapshot into snap_dir, records an event and pushes it to
  * /api/events subscribers (the phone shows a notification). A 5 s
  * cooldown between auto snapshots stops a standing person from filling
- * the SD card.
+ * the SD card; snap_dir is also capped (oldest snapshot unlinked past
+ * REST_MAX_SNAPSHOTS). Settings persist to ./person_rest-settings.json
+ * across restarts (see rest_server.c).
  *
  * Per-request score/min_height overrides are applied to the shared
  * NanodetNet under the detect mutex and restored afterwards.

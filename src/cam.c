@@ -109,6 +109,10 @@ static void draw_walker(Image *img, int32_t cx, uint32_t frame_no)
     {
         leg_dx = -10;
     }
+    else
+    {
+        leg_dx = 0;
+    }
 
     /* legs */
     fill_rect(img, cx - 14, ground - 62, cx - 4 + leg_dx, ground, 45, 45, 120);
@@ -414,6 +418,10 @@ const char *cam_kind(const Cam *cam)
         else if (cam->use_file)
         {
             kind = "file";
+        }
+        else
+        {
+            /* placeholder (default) */
         }
     }
     return kind;

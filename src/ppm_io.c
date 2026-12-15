@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-static bool image_view_ok(const Image *img)
+static bool ppm_image_view_ok(const Image *img)
 {
     bool ok = false;
     if (img != NULL)
@@ -116,6 +116,14 @@ DetStatus image_read_ppm(const char *path, Image *img)
                 {
                     format_ok = true;
                 }
+                else
+                {
+                    /* unknown PPM variant: format_ok stays false */
+                }
+            }
+            else
+            {
+                /* not a PPM magic: format_ok stays false */
             }
             if (format_ok)
             {
@@ -213,7 +221,7 @@ DetStatus image_read_ppm(const char *path, Image *img)
 DetStatus image_write_ppm(const char *path, const Image *img)
 {
     DetStatus status = DET_ERR_ARG;
-    if ((path != NULL) && image_view_ok(img))
+    if ((path != NULL) && ppm_image_view_ok(img))
     {
         FILE *fp = fopen(path, "wb");
         if (fp != NULL)
