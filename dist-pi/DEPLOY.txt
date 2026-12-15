@@ -1,0 +1,63 @@
+person_detect — Pi deployment bundle
+====================================
+
+Everything here is prebuilt for a Raspberry Pi Zero 2W running 64-bit
+Raspberry Pi OS (uname -m must print aarch64). person_detect is a fully
+static ARM aarch64 binary; no packages need to be installed.
+
+Layout
+  person_detect                        detector (static aarch64)
+  test_core                            built-in unit tests (96 checks)
+  models/nanodet.param|.bin            NanoDet-m 320 INT8 (Apache-2.0)
+  models/yolo26n_320/yolo320-int8.*    YOLO26n 320 INT8, SiLU-fused (AGPL-3.0)
+  models/yolo26n_416/yolo416-int8.*    YOLO26n 416 INT8, SiLU-fused (AGPL-3.0)
+  README.md                            full documentation
+
+Install on the Pi
+  scp dist-pi.tar.gz pi@<pi-ip>:~
+  ssh pi@<pi-ip>
+  mkdir -p ~/person_detect
+  tar xzf dist-pi.tar.gz -C ~/person_detect
+  cd ~/person_detect
+  ./test_core                                  # expect 96/96
+
+Smoke test (convert a JPEG to PPM first with ImageMagick or Pillow)
+  ./person_detect --param models/yolo26n_320/yolo320-int8.param \
+    --bin models/yolo26n_320/yolo320-int8.bin \
+    --input-size 320 --image photo.ppm --out annotated.ppm
+
+  Expect "model family: YOLO26" and one JSON line per detection.
+
+Live CSI camera at 5 fps with the 416 model
+  rpicam-vid -t 0 --width 640 --height 480 --framerate 5 \
+    --codec yuv420 --nopreview -o - | \
+  ./person_detect \
+    --param models/yolo26n_416/yolo416-int8.param \
+    --bin models/yolo26n_416/yolo416-int8.bin \
+    --input-size 416 --width 640 --height 480 --format yuv420 \
+    --zone 0.15 0.35 0.85 1.0 --snap-dir snapshots
+
+REST server + phone app (optional)
+  ./person_rest --param models/yolo26n_320/yolo320-int8.param \
+    --bin models/yolo26n_320/yolo320-int8.bin --input-size 320
+  Then open http://<this-pi-ip>:8080/ in a phone browser on the same
+  WiFi: live stream, "Capture & classify" button, and detection toasts.
+  The Android wrapper app (repo android/ folder) is a WebView around
+  that page plus native notifications. Auto-capture (snapshot + notify
+  when a person is seen) is OFF by default; enable with --auto-capture
+  or the toggle on the page. No auth/TLS - trusted LAN only.
+  Camera is a placeholder until hardware is chosen; see README.
+
+Notes
+- The bundled YOLO26n graphs fuse all SiLU activations into the
+  preceding convolutions (activation type 7). Use the bundled
+  person_detect with them; stock ncnn models/runtimes will not load them.
+- YOLO26n graphs are fixed-size: --input-size must match the model
+  (320 model -> 320, 416 model -> 416). NanoDet ignores the flag.
+- NanoDet-m is the cheap fallback (~1.5x less compute at 320).
+- YOLO26n weights/tooling are AGPL-3.0. Fine for personal use; review
+  before shipping in a product.
+- Measured on a real Zero 2W (64-bit, 4 threads): YOLO26n 320 INT8
+  ~176 ms/inference, 416 INT8 ~297 ms/inference (median over the
+  12-image validation set). The bundled binary includes the ARM
+  depthwise SiLU fast path; do not run stock ncnn with these models.

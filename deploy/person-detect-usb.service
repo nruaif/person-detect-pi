@@ -1,0 +1,21 @@
+# USB webcam (V4L2) -> ffmpeg converts to RGB24 -> person_detect on stdin.
+# Install:
+#   sudo apt install ffmpeg
+#   sudo cp deploy/person-detect-usb.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now person-detect-usb
+# Events (JSON lines) go to the journal:  journalctl -u person-detect-usb -f
+[Unit]
+Description=Person detection security camera (USB webcam)
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/person-detect
+ExecStart=/bin/sh -c 'ffmpeg -hide_banner -loglevel error -f v4l2 -input_format mjpeg -video_size 640x480 -framerate 5 -i /dev/video0 -f rawvideo -pix_fmt rgb24 - | /opt/person-detect/bin/person_detect --param models/nanodet.param --bin models/nanodet.bin --input-size 320 --threads 4 --width 640 --height 480 --format rgb24 --zone 0.15 0.35 0.85 1.0 --snap-dir snapshots 2>>/var/log/person-detect.log'
+Restart=on-failure
+RestartSec=3
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

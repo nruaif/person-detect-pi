@@ -1,0 +1,4 @@
+# Store files exactly as on disk (ncnn .param files and PPM-adjacent
+# text are whitespace-sensitive enough that CRLF conversion is more
+# risk than benefit; hashes in docs assume the as-built bytes).
+* -text

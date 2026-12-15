@@ -1,0 +1,153 @@
+/* web_ui.h - embedded single-page UI served at GET / by rest_server.c.
+ *
+ * The Android app is a thin WebView wrapper around this page (plus a
+ * JavascriptInterface bridge that turns detection events into native
+ * Android notifications; see android/MainActivity.kt).
+ *
+ * The page speaks only to the REST API:
+ *   GET  /stream          multipart PPM frames -> drawn to <canvas>
+ *   POST /api/capture     grab one frame + classify
+ *   GET  /api/photo/<id>  a saved snapshot (PPM) -> drawn to <canvas>
+ *   GET  /api/settings    current settings (incl. auto_capture)
+ *   POST /api/settings    {"auto_capture":true|false,...}
+ *   GET  /api/events      Server-Sent Events: new detections (toasts)
+ *
+ * PPM (P6) is used on the wire because the server has no JPEG encoder;
+ * the JS below parses P6 raster bytes straight into ImageData.
+ */
+#ifndef WEB_UI_H
+#define WEB_UI_H
+
+/* Split in two so no single string literal exceeds the 4095-char
+ * minimum translation limit of ISO C. */
+static const char WEB_UI_HTML_PART1[] =
+"<!DOCTYPE html>\n"
+"<html><head><meta charset='utf-8'>\n"
+"<meta name='viewport' content='width=device-width, initial-scale=1'>\n"
+"<title>person_rest</title>\n"
+"<style>\n"
+"body{font-family:system-ui,sans-serif;margin:12px;background:#111;color:#eee}\n"
+"canvas{width:100%;max-width:640px;background:#000;border:1px solid #444}\n"
+"button{font-size:16px;padding:10px 14px;margin:6px 6px 6px 0;border-radius:8px}\n"
+"#toast{background:#263;border:1px solid #4a7;padding:8px;border-radius:8px;margin:8px 0;display:none}\n"
+"pre{background:#1b1b1b;padding:8px;border-radius:8px;overflow:auto;max-height:220px}\n"
+"label{font-size:16px}\n"
+"</style></head><body>\n"
+"<h2>Pi person detector</h2>\n"
+"<div>Live stream:</div>\n"
+"<canvas id='video' width='640' height='480'></canvas>\n"
+"<div>\n"
+"<button id='capture'>Capture &amp; classify</button>\n"
+"<label><input type='checkbox' id='auto'> Auto-capture on person</label>\n"
+"</div>\n"
+"<div id='status'>connecting...</div>\n"
+"<div id='toast'></div>\n"
+"<div>Last captured photo:</div>\n"
+"<canvas id='photo' width='640' height='480'></canvas>\n"
+"<div>Result:</div>\n"
+"<pre id='result'>(nothing captured yet)</pre>\n";
+
+static const char WEB_UI_HTML_PART2[] =
+"<script>\n"
+"var videoCtx=document.getElementById('video').getContext('2d');\n"
+"var photoCtx=document.getElementById('photo').getContext('2d');\n"
+"function toast(msg){\n"
+"  var t=document.getElementById('toast');\n"
+"  t.textContent=msg; t.style.display='block';\n"
+"  setTimeout(function(){t.style.display='none';},6000);\n"
+"  if(window.Android && Android.onDetection){ Android.onDetection(msg); }\n"
+"}\n"
+"function drawPPM(ctx, bytes){\n"
+"  var pos=2, w=0, h=0, maxv=0, tok=0, val=0, started=false;\n"
+"  function isws(b){return b===32||b===9||b===10||b===13;}\n"
+"  while(pos<bytes.length && tok<3){\n"
+"    var b=bytes[pos++];\n"
+"    if(b===35){ while(pos<bytes.length && bytes[pos]!==10) pos++; continue; }\n"
+"    if(isws(b)){ if(started){ if(tok===0)w=val; else if(tok===1)h=val; else maxv=val;"
+" tok++; val=0; started=false; } continue; }\n"
+"    val=val*10+(b-48); started=true;\n"
+"  }\n"
+"  if(started){ if(tok===0)w=val; else if(tok===1)h=val; else maxv=val; }\n"
+"  /* pos is already just past the single whitespace after maxval */\n"
+"  if(w<=0||h<=0) return;\n"
+"  var need=w*h*3; if(pos+need>bytes.length) return;\n"
+"  var img=ctx.createImageData(w,h); var d=img.data;\n"
+"  for(var i=0;i<w*h;i++){ d[i*4]=bytes[pos+i*3]; d[i*4+1]=bytes[pos+i*3+1];"
+" d[i*4+2]=bytes[pos+i*3+2]; d[i*4+3]=255; }\n"
+"  var off=document.createElement('canvas'); off.width=w; off.height=h;\n"
+"  off.getContext('2d').putImageData(img,0,0);\n"
+"  ctx.canvas.width=w; ctx.canvas.height=h;\n"
+"  ctx.drawImage(off,0,0);\n"
+"}\n"
+"function findBytes(hay, needle, from){\n"
+"  outer: for(var i=from;i+needle.length<=hay.length;i++){\n"
+"    for(var j=0;j<needle.length;j++){ if(hay[i+j]!==needle[j]) continue outer; }\n"
+"    return i;\n"
+"  }\n"
+"  return -1;\n"
+"}\n"
+"async function streamVideo(){\n"
+"  var resp=await fetch('/stream');\n"
+"  var reader=resp.body.getReader();\n"
+"  var buf=new Uint8Array(0);\n"
+"  var boundary=[]; var s='--frameboundary';\n"
+"  for(var k=0;k<s.length;k++) boundary.push(s.charCodeAt(k));\n"
+"  while(true){\n"
+"    var chunk=await reader.read();\n"
+"    if(chunk.done) break;\n"
+"    var nb=new Uint8Array(buf.length+chunk.value.length);\n"
+"    nb.set(buf); nb.set(chunk.value, buf.length); buf=nb;\n"
+"    while(true){\n"
+"      var bi=findBytes(buf,boundary,0); if(bi<0){ buf=buf.slice(Math.max(0,buf.length-64)); break; }\n"
+"      var he=findBytes(buf,[13,10,13,10],bi); if(he<0) break;\n"
+"      var hdr=new TextDecoder('ascii').decode(buf.slice(bi,he));\n"
+"      var m=hdr.match(/Content-Length:\\s*(\\d+)/); if(!m) break;\n"
+"      var len=parseInt(m[1],10); var start=he+4;\n"
+"      if(buf.length<start+len) break;\n"
+"      drawPPM(videoCtx, buf.slice(start,start+len));\n"
+"      buf=buf.slice(start+len);\n"
+"    }\n"
+"  }\n"
+"}\n"
+"streamVideo().catch(function(e){ document.getElementById('status').textContent='stream error: '+e; });\n"
+"document.getElementById('capture').onclick=async function(){\n"
+"  var out=document.getElementById('result');\n"
+"  out.textContent='capturing...';\n"
+"  try{\n"
+"    var r=await fetch('/api/capture',{method:'POST'});\n"
+"    var j=await r.json();\n"
+"    out.textContent=JSON.stringify(j,null,2);\n"
+"    if(j.photo_id){\n"
+"      var pr=await fetch('/api/photo/'+j.photo_id);\n"
+"      var ab=await pr.arrayBuffer();\n"
+"      drawPPM(photoCtx,new Uint8Array(ab));\n"
+"    }\n"
+"    if(j.detections && j.detections.length>0){\n"
+"      toast('Person detected: '+j.detections.length+' detection(s)');\n"
+"    }\n"
+"  }catch(e){ out.textContent='error: '+e; }\n"
+"};\n"
+"async function loadSettings(){\n"
+"  try{\n"
+"    var r=await fetch('/api/settings'); var j=await r.json();\n"
+"    document.getElementById('auto').checked=!!j.auto_capture;\n"
+"    document.getElementById('status').textContent=\n"
+"      'camera='+j.camera+' auto_capture='+(j.auto_capture?'on':'off');\n"
+"  }catch(e){}\n"
+"}\n"
+"document.getElementById('auto').onchange=async function(ev){\n"
+"  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},\n"
+"    body:JSON.stringify({auto_capture:ev.target.checked})});\n"
+"  loadSettings();\n"
+"};\n"
+"loadSettings();\n"
+"var es=new EventSource('/api/events');\n"
+"es.onmessage=function(ev){\n"
+"  try{ var j=JSON.parse(ev.data);\n"
+"    toast('Detection ('+j.type+'): '+j.detections.length+' person(s), photo '+j.photo_id);\n"
+"  }catch(e){ toast(ev.data); }\n"
+"};\n"
+"</script>\n"
+"</body></html>\n";
+
+#endif /* WEB_UI_H */

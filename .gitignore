@@ -1,0 +1,32 @@
+# Build output
+build-*/
+build/
+*.exe
+*.o
+*.a
+
+# Local ncnn builds (scripts/build_ncnn_pi.sh recreates these)
+external/*
+!external/ncnn-silu-requantize.patch
+third_party/
+
+# Validation scratch + packaged bundle (regenerated from dist-pi/)
+test-out/
+dist-pi.tar.gz
+/dist-pi/person_detect
+/dist-pi/person_rest
+/dist-pi/test_core
+
+# Runtime output
+snapshots/
+snaps_test/
+*.ppm
+!models/*.ppm
+
+# Scratch
+cppcheck*.txt
+pnnx*.txt
+diag*
+bus.*
+nanodet-plus*.onnx
+nanodet_plus*

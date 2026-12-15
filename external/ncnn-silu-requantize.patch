@@ -1,0 +1,353 @@
+diff --git a/src/layer/arm/arm_activation.h b/src/layer/arm/arm_activation.h
+index 32e8944..58baae3 100644
+--- a/src/layer/arm/arm_activation.h
++++ b/src/layer/arm/arm_activation.h
+@@ -52,6 +52,10 @@ static inline float32x4_t activation_ps(float32x4_t _v, int activation_type, con
+         _ans = vminq_f32(_ans, _one);
+         _v = vmulq_f32(_ans, _v);
+     }
++    else if (activation_type == 7)
++    {
++        _v = vmulq_f32(_v, sigmoid_ps(_v));
++    }
+ 
+     return _v;
+ }
+diff --git a/src/layer/arm/convolutiondepthwise_arm.cpp b/src/layer/arm/convolutiondepthwise_arm.cpp
+index b7c3062..da75655 100644
+--- a/src/layer/arm/convolutiondepthwise_arm.cpp
++++ b/src/layer/arm/convolutiondepthwise_arm.cpp
+@@ -1098,7 +1098,7 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
+         bool use_int8_requantize = int8_scale_term > 100;
+         size_t out_elemsize = use_int8_requantize ? 1u * out_elempack : 4u * out_elempack;
+ #if NCNN_GNU_INLINE_ASM && (NCNN_ARM82 || NCNN_BF16)
+-        if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == stride_h && (stride_w == 1 || stride_w == 2) && (activation_type == 0 || activation_type == 1))
++        if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == stride_h && (stride_w == 1 || stride_w == 2) && (activation_type == 0 || activation_type == 1 || activation_type == 7))
+         {
+ #if NCNN_ARM82
+             if (support_fp16_storage && opt.use_fp16_storage)
+@@ -1121,7 +1121,7 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
+         if (elempack == 8)
+         {
+ #if NCNN_GNU_INLINE_ASM
+-            if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && (activation_type == 0 || activation_type == 1))
++            if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && (activation_type == 0 || activation_type == 1 || activation_type == 7))
+             {
+                 Mat top_blob_int32;
+                 top_blob_int32.create(outw, outh, num_output / out_elempack, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+@@ -1157,7 +1157,7 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
+                     }
+                 }
+             }
+-            else if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 2 && stride_h == 2 && (activation_type == 0 || activation_type == 1))
++            else if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 2 && stride_h == 2 && (activation_type == 0 || activation_type == 1 || activation_type == 7))
+             {
+                 Mat top_blob_int32;
+                 top_blob_int32.create(outw, outh, num_output / out_elempack, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+@@ -1299,7 +1299,42 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
+         if (elempack == 1)
+         {
+ #if NCNN_GNU_INLINE_ASM
+-            if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && (activation_type == 0 || activation_type == 1))
++            if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && activation_type == 7)
++            {
++                Mat top_blob_int32;
++                top_blob_int32.create(outw, outh, num_output, (size_t)4u, opt.workspace_allocator);
++                if (top_blob_int32.empty())
++                    return -100;
++
++                convdw3x3s1_int8_neon(bottom_blob_bordered, top_blob_int32, weight_data_tm, opt);
++
++                Mat scale_in_data(group);
++                for (int g = 0; g < group; g++)
++                {
++                    float scale_in;
++                    if (weight_data_int8_scales[g] == 0)
++                        scale_in = 0;
++                    else
++                        scale_in = 1.f / (bottom_blob_int8_scales[g] * weight_data_int8_scales[g]);
++
++                    scale_in_data[g] = scale_in;
++                }
++
++                if (use_int8_requantize)
++                {
++                    requantize_from_int32_to_int8(top_blob_int32, top_blob, scale_in_data, top_blob_int8_scales, bias_data, activation_type, activation_params, opt);
++                }
++                else
++                {
++                    dequantize_from_int32(top_blob_int32, top_blob, scale_in_data, bias_data, opt);
++
++                    if (activation)
++                    {
++                        activation->forward_inplace(top_blob, opt);
++                    }
++                }
++            }
++            else if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && (activation_type == 0 || activation_type == 1))
+             {
+                 if (use_int8_requantize)
+                 {
+@@ -1351,6 +1386,41 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
+                     activation->forward_inplace(top_blob, opt);
+                 }
+             }
++            else if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 2 && stride_h == 2 && activation_type == 7)
++            {
++                Mat top_blob_int32;
++                top_blob_int32.create(outw, outh, num_output, (size_t)4u, opt.workspace_allocator);
++                if (top_blob_int32.empty())
++                    return -100;
++
++                convdw3x3s2_int8_neon(bottom_blob_bordered, top_blob_int32, weight_data_tm, opt);
++
++                Mat scale_in_data(group);
++                for (int g = 0; g < group; g++)
++                {
++                    float scale_in;
++                    if (weight_data_int8_scales[g] == 0)
++                        scale_in = 0;
++                    else
++                        scale_in = 1.f / (bottom_blob_int8_scales[g] * weight_data_int8_scales[g]);
++
++                    scale_in_data[g] = scale_in;
++                }
++
++                if (use_int8_requantize)
++                {
++                    requantize_from_int32_to_int8(top_blob_int32, top_blob, scale_in_data, top_blob_int8_scales, bias_data, activation_type, activation_params, opt);
++                }
++                else
++                {
++                    dequantize_from_int32(top_blob_int32, top_blob, scale_in_data, bias_data, opt);
++
++                    if (activation)
++                    {
++                        activation->forward_inplace(top_blob, opt);
++                    }
++                }
++            }
+             else if (kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 2 && stride_h == 2 && (activation_type == 0 || activation_type == 1))
+             {
+                 if (use_int8_requantize)
+diff --git a/src/layer/convolution.cpp b/src/layer/convolution.cpp
+index 25c6cfc..96e3b07 100644
+--- a/src/layer/convolution.cpp
++++ b/src/layer/convolution.cpp
+@@ -47,7 +47,7 @@ int Convolution::load_param(const ParamDict& pd)
+     if ((activation_params.dims != 0 || activation_params.w != 0 || activation_params.data) && (activation_params.dims != 1 || activation_params.w < 0 || activation_params.elempack != 1 || activation_params.elemsize != 4u || (activation_params.w > 0 && !activation_params.data)))
+         return -1;
+ 
+-    if (activation_type < 0 || activation_type > 6)
++    if (activation_type < 0 || activation_type > 7)
+         return -1;
+ 
+     if ((activation_type == 2 && activation_params.w < 1) || ((activation_type == 3 || activation_type == 6) && activation_params.w < 2))
+diff --git a/src/layer/convolutiondepthwise.cpp b/src/layer/convolutiondepthwise.cpp
+index 74b0e58..a2ff144 100644
+--- a/src/layer/convolutiondepthwise.cpp
++++ b/src/layer/convolutiondepthwise.cpp
+@@ -54,7 +54,7 @@ int ConvolutionDepthWise::load_param(const ParamDict& pd)
+     if (group <= 0)
+         return -1;
+ 
+-    if (activation_type < 0 || activation_type > 6)
++    if (activation_type < 0 || activation_type > 7)
+         return -1;
+ 
+     if ((activation_type == 2 && activation_params.w < 1) || ((activation_type == 3 || activation_type == 6) && activation_params.w < 2))
+diff --git a/src/layer/fused_activation.h b/src/layer/fused_activation.h
+index c1d6647..4052759 100644
+--- a/src/layer/fused_activation.h
++++ b/src/layer/fused_activation.h
+@@ -58,6 +58,11 @@ static NCNN_FORCEINLINE float activation_ss(float v, int activation_type, const
+             v = v * (v * alpha + beta);
+         break;
+     }
++    case 7:
++    {
++        v = v / (1.f + expf(-v));
++        break;
++    }
+     }
+ 
+     return v;
+@@ -116,6 +121,13 @@ static ncnn::Layer* create_activation_layer(int activation_type, const ncnn::Mat
+ 
+         activation->load_param(pd);
+     }
++    else if (activation_type == 7)
++    {
++        activation = ncnn::create_layer_cpu(ncnn::LayerType::Swish);
++
++        ncnn::ParamDict pd;
++        activation->load_param(pd);
++    }
+ 
+     if (activation)
+     {
+diff --git a/src/layer/x86/x86_activation.h b/src/layer/x86/x86_activation.h
+index 1a56a5c..ad9bacb 100644
+--- a/src/layer/x86/x86_activation.h
++++ b/src/layer/x86/x86_activation.h
+@@ -111,6 +111,10 @@ static NCNN_FORCEINLINE __m128 activation_sse(__m128 _v, int activation_type, co
+         __m128 _b = _mm_set1_ps(activation_params[1]);
+         return hardswish_sse(_v, _a, _b);
+     }
++    case 7:
++    {
++        return _mm_mul_ps(_v, sigmoid_sse(_v));
++    }
+     }
+ 
+     return _v;
+@@ -223,6 +227,10 @@ static NCNN_FORCEINLINE __m256 activation_avx(__m256 _v, int activation_type, co
+         __m256 _b = _mm256_set1_ps(activation_params[1]);
+         return hardswish_avx(_v, _a, _b);
+     }
++    case 7:
++    {
++        return _mm256_mul_ps(_v, sigmoid_avx(_v));
++    }
+     }
+ 
+     return _v;
+@@ -329,6 +337,10 @@ static NCNN_FORCEINLINE __m512 activation_avx512(__m512 _v, int activation_type,
+         __m512 _b = _mm512_set1_ps(activation_params[1]);
+         return hardswish_avx512(_v, _a, _b);
+     }
++    case 7:
++    {
++        return _mm512_mul_ps(_v, sigmoid_avx512(_v));
++    }
+     }
+ 
+     return _v;
+diff --git a/tools/ncnnoptimize.cpp b/tools/ncnnoptimize.cpp
+index ab1aa21..17dbe28 100644
+--- a/tools/ncnnoptimize.cpp
++++ b/tools/ncnnoptimize.cpp
+@@ -1300,7 +1300,7 @@ int NetOptimize::fuse_convolution_activation()
+         size_t j = i + 1;
+         for (; j < layer_count; j++)
+         {
+-            if (layers[j]->type != "ReLU" && layers[j]->type != "Clip" && layers[j]->type != "Sigmoid" && layers[j]->type != "Mish" && layers[j]->type != "HardSwish")
++            if (layers[j]->type != "ReLU" && layers[j]->type != "Clip" && layers[j]->type != "Sigmoid" && layers[j]->type != "Mish" && layers[j]->type != "HardSwish" && layers[j]->type != "Swish")
+                 continue;
+ 
+             if (layers[j]->bottoms.size() != 1)
+@@ -1360,6 +1360,10 @@ int NetOptimize::fuse_convolution_activation()
+             convolution->activation_params[0] = hardswish->alpha;
+             convolution->activation_params[1] = hardswish->beta;
+         }
++        else if (activation->type == "Swish")
++        {
++            convolution->activation_type = 7;
++        }
+ 
+         int top_blob_index_final = activation->tops[0];
+         convolution->tops[0] = top_blob_index_final;
+@@ -1453,7 +1457,7 @@ int NetOptimize::fuse_convolutiondepthwise_activation()
+         size_t j = i + 1;
+         for (; j < layer_count; j++)
+         {
+-            if (layers[j]->type != "ReLU" && layers[j]->type != "Clip" && layers[j]->type != "Sigmoid" && layers[j]->type != "Mish" && layers[j]->type != "HardSwish")
++            if (layers[j]->type != "ReLU" && layers[j]->type != "Clip" && layers[j]->type != "Sigmoid" && layers[j]->type != "Mish" && layers[j]->type != "HardSwish" && layers[j]->type != "Swish")
+                 continue;
+ 
+             if (layers[j]->bottoms.size() != 1)
+@@ -1513,6 +1517,10 @@ int NetOptimize::fuse_convolutiondepthwise_activation()
+             convolutiondepthwise->activation_params[0] = hardswish->alpha;
+             convolutiondepthwise->activation_params[1] = hardswish->beta;
+         }
++        else if (activation->type == "Swish")
++        {
++            convolutiondepthwise->activation_type = 7;
++        }
+ 
+         int top_blob_index_final = activation->tops[0];
+         convolutiondepthwise->tops[0] = top_blob_index_final;
+diff --git a/tools/quantize/ncnn2int8.cpp b/tools/quantize/ncnn2int8.cpp
+index 7a7c32f..6046698 100644
+--- a/tools/quantize/ncnn2int8.cpp
++++ b/tools/quantize/ncnn2int8.cpp
+@@ -931,7 +931,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "Convolution" && layers[j]->type == "ConvolutionDepthWise")
+         {
+@@ -942,7 +943,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "ConvolutionDepthWise" && layers[j]->type == "Convolution")
+         {
+@@ -953,7 +955,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "ConvolutionDepthWise" && layers[j]->type == "ConvolutionDepthWise")
+         {
+@@ -964,7 +967,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+     }
+ 
+@@ -1055,7 +1059,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "Convolution" && layers[j]->type == "ConvolutionDepthWise")
+         {
+@@ -1066,7 +1071,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "ConvolutionDepthWise" && layers[j]->type == "Convolution")
+         {
+@@ -1077,7 +1083,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+         if (layers[i]->type == "ConvolutionDepthWise" && layers[j]->type == "ConvolutionDepthWise")
+         {
+@@ -1088,7 +1095,8 @@ int NetQuantize::fuse_requantize()
+                 continue;
+ 
+             convolution1->int8_scale_term += 100;
+-            convolution1->top_blob_int8_scales = convolution2->bottom_blob_int8_scales;
++            convolution1->top_blob_int8_scales = ncnn::Mat(1);
++            convolution1->top_blob_int8_scales[0] = convolution2->bottom_blob_int8_scales[0];
+         }
+     }
+ 
